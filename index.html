@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-<title>Cat Motion Tracker</title>
+<title>Motion Tracker</title>
 <style>
   :root {
     --bg: #06090a;
@@ -94,7 +94,6 @@
     letter-spacing: 0.08em;
     text-transform: uppercase;
     border-radius: 3px;
-    active-state: none;
   }
   .btn:active { background: var(--scan-dim); color: #000; }
   .btn.warn { border-color: var(--warn); color: var(--warn); }
@@ -134,7 +133,16 @@
     letter-spacing: 0.08em;
     color: var(--scan);
     white-space: nowrap;
+    text-align: center;
     transition: border-color 0.15s, color 0.15s;
+  }
+  #direction-banner .class-tag {
+    display: block;
+    font-size: 9px;
+    color: var(--text-dim);
+    letter-spacing: 0.15em;
+    text-transform: uppercase;
+    margin-top: 2px;
   }
   #direction-banner.stationary { color: var(--text-dim); border-color: var(--line); }
   #direction-banner .arrow { display: inline-block; margin-right: 8px; }
@@ -163,7 +171,7 @@
 <body>
 <div id="app">
   <header>
-    <h1>Cat Motion Tracker</h1>
+    <h1>Motion Tracker</h1>
     <span class="sub" id="fps-tag">-- fps</span>
   </header>
 
@@ -177,11 +185,11 @@
       <div class="readout">LATENCY<b id="latency-val">-- ms</b></div>
     </div>
 
-    <div id="lost-banner">No cat in frame</div>
+    <div id="lost-banner">No object in frame</div>
     <div id="direction-banner" style="display:none;"></div>
 
     <div id="hint">
-      <p>Point the camera at your cat. The model needs a couple of seconds to load, then it'll track position, speed, and predict which way it's about to move.</p>
+      <p>Point the camera at whatever you want to track — cat, ball, anything. The model needs a couple of seconds to load, then it'll lock onto the first moving object it sees and track its position, speed, and predicted direction.</p>
       <button class="btn" id="start-btn">Start Tracking</button>
     </div>
   </div>
@@ -224,14 +232,43 @@
   const DETECT_INTERVAL_MS = 80; // throttle inference (~12/s) to stay smooth on phone GPUs
   let missedFrames = 0;
   const MAX_MISSED = 8;
+  const MIN_SCORE = 0.35; // lower = more sensitive, catches more objects (balls, small items etc.)
 
-  // Motion history: {x, y, w, h, t}
+  // Motion history: {x, y, t}
   const HISTORY_SIZE = 8;
   let history = [];
   let lastBox = null;
+  let lastClass = null;
 
   const STATIONARY_THRESHOLD_PX_S = 25; // ignore jitter below this speed
   const PREDICT_AHEAD_S = 0.35; // how far ahead (seconds) to draw the prediction arrow
+
+  // ---------- Target lock-on ----------
+  // Instead of only looking for "cat"/"dog", track whatever object is currently
+  // locked. If nothing is locked yet, pick the highest-confidence detection.
+  // If something is already locked, prefer the detection closest to its last
+  // known position (so it keeps following the SAME object, even if the model's
+  // class label flickers between frames).
+  function pickTarget(predictions) {
+    if (!predictions || predictions.length === 0) return null;
+
+    if (lastBox) {
+      const lastCx = lastBox.x + lastBox.w / 2;
+      const lastCy = lastBox.y + lastBox.h / 2;
+      const maxJump = Math.max(video.videoWidth, video.videoHeight) * 0.35;
+      let best = null, bestDist = Infinity;
+      for (const p of predictions) {
+        const [x, y, w, h] = p.bbox;
+        const cx = x + w / 2, cy = y + h / 2;
+        const dist = Math.hypot(cx - lastCx, cy - lastCy);
+        if (dist < bestDist) { bestDist = dist; best = p; }
+      }
+      if (best && bestDist < maxJump) return best;
+      // lost the locked object -> fall through and re-acquire highest confidence
+    }
+
+    return predictions.reduce((a, b) => (b.score > a.score ? b : a));
+  }
 
   // ---------- Motion math ----------
   function addPoint(x, y, t) {
@@ -241,7 +278,7 @@
 
   function getVelocity() {
     if (history.length < 3) return { vx: 0, vy: 0 };
-    // Weighted linear regression over recent points -> smoother than frame-to-frame diff
+    // Linear regression over recent points -> smoother than frame-to-frame diff
     const t0 = history[0].t;
     let sumT = 0, sumX = 0, sumY = 0, sumTT = 0, sumTX = 0, sumTY = 0;
     const n = history.length;
@@ -263,21 +300,14 @@
       return { label: 'Stationary', arrow: '●', speed };
     }
     const angle = Math.atan2(vy, vx) * 180 / Math.PI; // screen coords, y-down
-    const dirs = [
-      { max: 22.5, label: 'Moving Right', arrow: '→' },
-      { max: 67.5, label: 'Moving Down-Right', arrow: '↘' },
-      { max: 112.5, label: 'Moving Down', arrow: '↓' },
-      { max: 157.5, label: 'Moving Down-Left', arrow: '↙' },
-      { max: 180.1, label: 'Moving Left', arrow: '←' },
-    ];
     const a = Math.abs(angle);
-    let d;
-    if (a <= 22.5) d = dirs[0];
-    else if (a <= 67.5) d = angle > 0 ? dirs[1] : { label: 'Moving Up-Right', arrow: '↗' };
-    else if (a <= 112.5) d = angle > 0 ? dirs[2] : { label: 'Moving Up', arrow: '↑' };
-    else if (a <= 157.5) d = angle > 0 ? dirs[3] : { label: 'Moving Up-Left', arrow: '↖' };
-    else d = dirs[4];
-    return { label: d.label, arrow: d.arrow, speed };
+    let label, arrow;
+    if (a <= 22.5) { label = 'Moving Right'; arrow = '→'; }
+    else if (a <= 67.5) { label = angle > 0 ? 'Moving Down-Right' : 'Moving Up-Right'; arrow = angle > 0 ? '↘' : '↗'; }
+    else if (a <= 112.5) { label = angle > 0 ? 'Moving Down' : 'Moving Up'; arrow = angle > 0 ? '↓' : '↑'; }
+    else if (a <= 157.5) { label = angle > 0 ? 'Moving Down-Left' : 'Moving Up-Left'; arrow = angle > 0 ? '↙' : '↖'; }
+    else { label = 'Moving Left'; arrow = '←'; }
+    return { label, arrow, speed };
   }
 
   // ---------- Camera ----------
@@ -335,28 +365,28 @@
       const t0 = performance.now();
       let predictions = [];
       try {
-        predictions = await model.detect(video);
+        predictions = await model.detect(video, 20, MIN_SCORE);
       } catch (e) { /* transient decode errors, skip frame */ }
       const latency = performance.now() - t0;
       latencyVal.textContent = latency.toFixed(0) + ' ms';
 
-      const cat = predictions
-        .filter(p => p.class === 'cat' || p.class === 'dog')
-        .sort((a, b) => b.score - a.score)[0];
+      const target = pickTarget(predictions);
 
-      if (cat) {
+      if (target) {
         missedFrames = 0;
         lostBanner.style.display = 'none';
-        const [x, y, w, h] = cat.bbox;
+        const [x, y, w, h] = target.bbox;
         const cx = x + w / 2, cy = y + h / 2;
         addPoint(cx, cy, performance.now());
         lastBox = { x, y, w, h };
-        confVal.textContent = Math.round(cat.score * 100) + '%';
+        lastClass = target.class;
+        confVal.textContent = Math.round(target.score * 100) + '%';
       } else {
         missedFrames++;
         if (missedFrames > MAX_MISSED) {
           history = [];
           lastBox = null;
+          lastClass = null;
           lostBanner.style.display = 'block';
         }
       }
@@ -375,7 +405,7 @@
 
     dirBanner.style.display = 'block';
     dirBanner.classList.toggle('stationary', label === 'Stationary');
-    dirBanner.innerHTML = `<span class="arrow">${arrow}</span>${label}`;
+    dirBanner.innerHTML = `<span class="arrow">${arrow}</span>${label}<span class="class-tag">tracking: ${lastClass || '?'}</span>`;
     speedVal.textContent = Math.round(speed) + ' px/s';
 
     // bounding box
@@ -445,6 +475,7 @@
     if (stream) stream.getTracks().forEach(t => t.stop());
     history = [];
     lastBox = null;
+    lastClass = null;
     hint.style.display = 'flex';
     hud.style.display = 'none';
     controls.style.display = 'none';
@@ -458,6 +489,7 @@
     facingMode = facingMode === 'environment' ? 'user' : 'environment';
     history = [];
     lastBox = null;
+    lastClass = null;
     await startCamera();
   }
 
