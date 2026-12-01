@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="hi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#07050a">
+<title>Thermal Cam</title>
+<style>
+:root{--bg:#07050a;--panel:#160c10;--ink:#f6e7de;--dim:#a08880;--heat:#ff4a1c;--glow:#ffb21c;color-scheme:dark}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--ink);font-family:system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}
+body{display:flex;flex-direction:column;align-items:center;padding:max(8px,env(safe-area-inset-top)) 0 max(10px,env(safe-area-inset-bottom))}
+.stage{position:relative;flex:1 1 auto;min-height:0;aspect-ratio:9/16;max-width:100%;background:#000;border:1px solid #2a1514;overflow:hidden}
+canvas{display:block;width:100%;height:100%;background:#000;touch-action:none}
+.msg{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;padding:24px;background:rgba(7,5,10,.88)}
+.msg h1{margin:0;font-size:1.3rem;letter-spacing:.03em}
+.msg p{margin:0;color:var(--dim);font-size:.9rem;max-width:30ch;line-height:1.45}
+.zoom{flex:0 0 auto;display:flex;align-items:center;gap:8px;width:min(100%,440px);padding:8px 12px 0}
+.zoom input{flex:1 1 auto;min-width:0;accent-color:var(--heat);height:28px}
+.zoom button{flex:0 0 40px;padding:6px 0;font-size:1.1rem}
+.zoom span{flex:0 0 52px;text-align:right;font-variant-numeric:tabular-nums;font-size:.95rem;color:var(--glow);font-weight:600}
+.bar{flex:0 0 auto;display:flex;gap:6px;width:min(100%,440px);padding:8px 12px 0}
+button{font:inherit;font-size:.9rem;color:var(--ink);background:var(--panel);border:1px solid #3a1d1a;padding:12px 4px;cursor:pointer;flex:1 1 0;min-width:0;border-radius:6px}
+button:active{transform:scale(.97)}
+button:focus-visible,input:focus-visible{outline:2px solid var(--glow);outline-offset:2px}
+button.primary{background:var(--heat);border-color:var(--heat);color:#1a0603;font-weight:700}
+button.rec.on{background:#fff;color:#c00;border-color:#fff;font-weight:700}
+button.sel{border-color:var(--glow);color:var(--glow);font-weight:600}
+button:disabled{opacity:.45}
+.hint{position:absolute;left:0;right:0;bottom:10px;text-align:center;font-size:.78rem;color:rgba(255,255,255,.75);pointer-events:none;text-shadow:0 1px 4px #000}
+.sheet{position:fixed;left:50%;bottom:0;transform:translateX(-50%);width:min(100%,440px);max-height:68vh;overflow:auto;background:#120a0d;border:1px solid #3a1d1a;border-bottom:0;border-radius:14px 14px 0 0;padding:14px 16px max(16px,env(safe-area-inset-bottom));display:none;z-index:5;box-shadow:0 -10px 40px rgba(0,0,0,.6)}
+.sheet.open{display:block}
+.sheet h2{margin:0 0 10px;font-size:1rem;display:flex;justify-content:space-between;align-items:center}
+.sheet h2 button{flex:none;padding:6px 14px}
+.row{display:grid;grid-template-columns:1fr auto;gap:2px 10px;align-items:center;margin:10px 0;font-size:.88rem}
+.row b{font-weight:600;color:var(--glow);font-variant-numeric:tabular-nums}
+.row input[type=range]{grid-column:1/3;width:100%;accent-color:var(--heat);height:28px}
+.pals{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:6px 0 4px}
+.pals button{padding:10px 2px;font-size:.8rem}
+.tog{display:flex;justify-content:space-between;align-items:center;margin:14px 0;font-size:.88rem}
+.tog input{width:22px;height:22px;accent-color:var(--heat)}
+.lbl{font-size:.8rem;color:var(--dim);margin-top:6px}
+</style>
+</head>
+<body>
+<div class="stage" id="stage">
+  <canvas id="c" width="540" height="960"></canvas>
+  <div class="hint" id="hint"></div>
+  <div class="msg" id="intro">
+    <h1>Thermal Cam</h1>
+    <p>Camera on kar, phir <b>Scan</b> daba. Red scan window khulega aur heat-vision me badal jayega.</p>
+    <button class="primary" id="start" style="flex:none;padding:12px 28px">Camera chalu kar</button>
+    <p id="err" style="color:#ff8a70"></p>
+  </div>
+</div>
+<div class="zoom">
+  <button id="zm" aria-label="Zoom out" disabled>−</button>
+  <input type="range" id="zs" min="0" max="100" value="0" step="0.5" aria-label="Zoom" disabled>
+  <button id="zp" aria-label="Zoom in" disabled>+</button>
+  <span id="zl">1.0x</span>
+</div>
+<div class="bar">
+  <button id="scan" class="primary" disabled>Scan</button>
+  <button id="reset" disabled>Reset</button>
+  <button id="flip" disabled>Flip</button>
+  <button id="set" disabled>⚙ Filter</button>
+  <button id="rec" class="rec" disabled>● Rec</button>
+</div>
+
+<div class="sheet" id="sheet" role="dialog" aria-label="Filter settings">
+  <h2>Filter settings <button id="sdone">Done</button></h2>
+  <div class="lbl">Rang (palette)</div>
+  <div class="pals" id="pals"></div>
+  <div id="sliders"></div>
+  <label class="tog"><span>Scan animation (flash wala intro)</span><input type="checkbox" id="intro_t"></label>
+  <button id="sdef" style="width:100%">Default settings wapas</button>
+</div>
+
+<script>
+(function(){
+var W=540,H=960;
+var cv=document.getElementById('c'),ctx=cv.getContext('2d');
+var $=function(id){return document.getElementById(id)};
+var video=document.createElement('video');video.muted=true;video.playsInline=true;video.setAttribute('playsinline','');
+var base=document.createElement('canvas');base.width=W;base.height=H;var bx=base.getContext('2d',{willReadFrequently:true});
+var hasFilter='filter' in ctx;
+function cl(x,a,b){return x<a?a:x>b?b:x}
+function sstep(a,b,x){x=cl((x-a)/(b-a),0,1);return x*x*(3-2*x)}
+
+/* ---------- settings ---------- */
+var KEY='thermalcam.v2';
+var DEF={pal:0,box:100,boxY:30,contrast:100,bright:50,lines:100,glow:60,intro:1};
+var S={};for(var k in DEF)S[k]=DEF[k];
+try{var sv=JSON.parse(localStorage.getItem(KEY)||'null');if(sv)for(var k2 in DEF)if(typeof sv[k2]==='number')S[k2]=sv[k2]}catch(e){}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(S))}catch(e){}}
+
+var PALS=[
+ {n:'Lava',acc:'255,40,20',st:[[0,[0,0,0]],[.14,[70,0,0]],[.38,[215,18,0]],[.62,[255,115,0]],[.82,[255,205,20]],[1,[255,250,200]]]},
+ {n:'Iron',acc:'210,60,150',st:[[0,[0,0,20]],[.2,[60,0,120]],[.4,[190,30,90]],[.6,[240,100,20]],[.8,[255,200,40]],[1,[255,255,230]]]},
+ {n:'White',acc:'230,230,235',st:[[0,[0,0,0]],[1,[255,255,255]]]},
+ {n:'Green',acc:'40,255,90',st:[[0,[0,8,0]],[.5,[20,150,40]],[1,[210,255,210]]]}
+];
+var lut=new Uint8Array(256*3),ACC=PALS[0].acc;
+function buildLut(){
+  var P=PALS[S.pal]||PALS[0];ACC=P.acc;var st=P.st;
+  for(var i=0;i<256;i++){var v=i/255;for(var k=1;k<st.length;k++){if(v<=st[k][0]){var a=st[k-1],b=st[k],f=(v-a[0])/(b[0]-a[0]);for(var c=0;c<3;c++)lut[i*3+c]=a[1][c]+(b[1][c]-a[1][c])*f;break}}}
+}
+function rgba(a){return 'rgba('+ACC+','+a+')'}
+
+/* ---------- window layout (box size / position) ---------- */
+var WX,WY,WW,WH,PW=280,PH,RX,RY,sm,sx,out,ox,img,lum,bl,qn;
+function layout(){
+  WW=Math.round(Math.min(W*0.98,W*0.84*S.box/100));
+  WH=Math.round(Math.min(H*0.62,H*0.38*S.box/100));
+  WX=Math.round((W-WW)/2);
+  WY=Math.round(cl(H*S.boxY/100-WH/2,8,H-WH-8));
+  PH=Math.round(PW*WH/WW);
+  sm=document.createElement('canvas');sm.width=PW;sm.height=PH;sx=sm.getContext('2d',{willReadFrequently:true});
+  out=document.createElement('canvas');out.width=PW;out.height=PH;ox=out.getContext('2d');
+  img=ox.createImageData(PW,PH);
+  lum=new Float32Array(PW*PH);bl=new Float32Array(PW*PH);qn=new Uint8Array(PW*PH);
+  RX=W/2;RY=WY+WH*0.55;
+}
+
+/* ---------- zoom ---------- */
+var zoom=1,hwZ=1,hwMin=1,hwMax=1,track=null,zBusy=false,zWant=1;
+function zLabel(z){return (z>=10?Math.round(z):z.toFixed(1))+'x'}
+function setZoom(z,fromSlider){
+  zoom=cl(z,1,15);
+  $('zl').textContent=zLabel(zoom);
+  if(!fromSlider)$('zs').value=Math.log(zoom)/Math.log(15)*100;
+  applyHw();
+}
+function applyHw(){
+  if(!track||hwMax<=1)return;
+  zWant=cl(zoom,Math.max(1,hwMin),hwMax);
+  if(zBusy)return;
+  zBusy=true;var want=zWant;
+  track.applyConstraints({advanced:[{zoom:want}]}).then(function(){hwZ=want}).catch(function(){hwMax=1;hwZ=1}).then(function(){zBusy=false;if(Math.abs(zWant-hwZ)>0.01)applyHw()});
+}
+$('zs').oninput=function(){setZoom(Math.pow(15,this.value/100),true)};
+$('zp').onclick=function(){setZoom(zoom*1.25)};
+$('zm').onclick=function(){setZoom(zoom/1.25)};
+/* pinch */
+var ptrs={},pinch0=0,pinchZ=1,pinched=false;
+function dist(){var a=[];for(var id in ptrs)a.push(ptrs[id]);return a.length<2?0:Math.hypot(a[0].x-a[1].x,a[0].y-a[1].y)}
+cv.addEventListener('pointerdown',function(e){ptrs[e.pointerId]={x:e.clientX,y:e.clientY};if(Object.keys(ptrs).length===2){pinch0=dist();pinchZ=zoom;pinched=true}});
+cv.addEventListener('pointermove',function(e){if(!ptrs[e.pointerId])return;ptrs[e.pointerId]={x:e.clientX,y:e.clientY};if(pinch0>0&&Object.keys(ptrs).length>=2){setZoom(pinchZ*dist()/pinch0)}});
+function pend(e){delete ptrs[e.pointerId];if(Object.keys(ptrs).length<2)pinch0=0;if(Object.keys(ptrs).length===0)setTimeout(function(){pinched=false},250)}
+cv.addEventListener('pointerup',pend);cv.addEventListener('pointercancel',pend);
+
+/* ---------- effect ---------- */
+var smM=-1,smS=-1,scanT0=null;
+function scanTime(){return scanT0===null?-1:(performance.now()-scanT0)/1000}
+
+function drawSource(){
+  bx.fillStyle='#000';bx.fillRect(0,0,W,H);
+  var w=video.videoWidth,h=video.videoHeight;
+  if(!w||!h)return;
+  var dz=Math.max(1,zoom/hwZ);
+  var sc=Math.max(W/w,H/h)*dz,dw=w*sc,dh=h*sc;
+  bx.save();
+  if(facing==='user'){bx.translate(W,0);bx.scale(-1,1)}
+  bx.drawImage(video,(W-dw)/2,(H-dh)/2,dw,dh);
+  bx.restore();
+}
+
+function render(t){
+  drawSource();
+  ctx.drawImage(base,0,0);
+  var open=t<0?0:sstep(0.8,1.25,t);
+  var flood=t<4.8?0:t<6.8?sstep(4.8,6.8,t):1-sstep(6.8,8.3,t);
+  if(t>=8.3)flood=0;
+  var mix=sstep(4.6,5.3,t);
+  var ringA=t<0?1:1-sstep(0.7,1.1,t);
+  if(ringA>0){var pr=13+Math.sin(performance.now()/110)*1.5;ctx.save();ctx.globalAlpha=ringA;ctx.strokeStyle='rgb('+ACC+')';ctx.lineWidth=4;ctx.shadowColor='rgb('+ACC+')';ctx.shadowBlur=18;ctx.beginPath();ctx.arc(RX,RY,pr,0,6.283);ctx.stroke();ctx.restore()}
+  if(open<=0)return;
+  sx.drawImage(base,WX,WY,WW,WH,0,0,PW,PH);
+  var d=sx.getImageData(0,0,PW,PH).data,n=PW*PH,i,x,y;
+  var sum=0,sq=0;
+  for(i=0;i<n;i++){var lv=(d[i*4]*0.3+d[i*4+1]*0.59+d[i*4+2]*0.11)/255;lum[i]=lv;sum+=lv;sq+=lv*lv}
+  var mean=sum/n,sd=Math.sqrt(Math.max(0,sq/n-mean*mean));
+  smM=smM<0?mean:smM+(mean-smM)*0.15;smS=smS<0?sd:smS+(sd-smS)*0.15; /* auto-exposure */
+  var span=Math.max(0.06,smS*3.2*100/S.contrast),eg=cl(0.12/Math.max(0.03,smS),1,4);
+  var bshift=(S.bright-50)/100*0.6;
+  var levels=Math.round(cl(1.5+S.lines/40,2,7));
+  var o=img.data,gainE=2.2*eg*S.lines/100;
+  for(y=1;y<PH-1;y++)for(x=1;x<PW-1;x++){i=y*PW+x;bl[i]=(lum[i-PW-1]+lum[i-PW]+lum[i-PW+1]+lum[i-1]+lum[i]*2+lum[i+1]+lum[i+PW-1]+lum[i+PW]+lum[i+PW+1])/10}
+  for(i=0;i<n;i++){var nv=cl(0.5+((bl[i]||lum[i])-smM)/span+bshift,0,1);bl[i]=nv;qn[i]=Math.floor(nv*levels)}
+  for(y=0;y<PH;y++)for(x=0;x<PW;x++){
+    i=y*PW+x;var Ln=bl[i],E=0,C=0;
+    if(x>1&&y>1&&x<PW-2&&y<PH-2){
+      var gx=-bl[i-PW-1]-2*bl[i-1]-bl[i+PW-1]+bl[i-PW+1]+2*bl[i+1]+bl[i+PW+1];
+      var gy=-bl[i-PW-1]-2*bl[i-PW]-bl[i-PW+1]+bl[i+PW-1]+2*bl[i+PW]+bl[i+PW+1];
+      E=Math.sqrt(gx*gx+gy*gy);
+      if(qn[i]!==qn[i+1]||qn[i]!==qn[i+PW])C=1}
+    var ve=Math.max(C*0.55*(0.4+Ln),cl(E*gainE*1.5-0.3,0,1)*0.9);
+    var po=(Math.floor(Ln*9)+0.5)/9,vt=0.06+Math.pow(0.55*Ln+0.45*po,1.45)*0.9+cl(E*eg*0.5,0,0.2);
+    var vv=ve+(vt-ve)*mix+flood*(Ln*1.35-0.2);
+    var idx=(cl(vv,0,1)*255|0)*3;
+    o[i*4]=lut[idx];o[i*4+1]=lut[idx+1];o[i*4+2]=lut[idx+2];
+    if(mix<1){var dk=(1-mix)*0.5;o[i*4]=Math.min(255,o[i*4]+d[i*4]*dk);o[i*4+1]=Math.min(255,o[i*4+1]+d[i*4+1]*dk*0.7);o[i*4+2]=Math.min(255,o[i*4+2]+d[i*4+2]*dk*0.6)}
+    o[i*4+3]=255}
+  ox.putImageData(img,0,0);
+  var h=WH*open,y0=WY+(WH-h)/2;
+  var spill=0.25+flood*0.75;
+  var gr=ctx.createLinearGradient(0,WY+WH,0,WY+WH+170);gr.addColorStop(0,rgba(0.4*spill));gr.addColorStop(1,rgba(0));
+  ctx.fillStyle=gr;ctx.fillRect(0,WY+WH-6,W,176);
+  if(flood>0){
+    var rg=ctx.createRadialGradient(W/2,WY+WH/2,60,W/2,WY+WH/2,W*0.95);rg.addColorStop(0,rgba(0.45*flood));rg.addColorStop(1,'rgba(0,0,0,'+(0.45*flood)+')');ctx.fillStyle=rg;ctx.fillRect(0,0,W,H);
+    ctx.save();ctx.strokeStyle=rgba(0.5*flood);ctx.lineWidth=10;ctx.shadowColor='rgb('+ACC+')';ctx.shadowBlur=24;ctx.beginPath();ctx.arc(W*0.5,-H*0.12,W*0.8,2.25,2.75);ctx.stroke();ctx.beginPath();ctx.arc(W*0.5,-H*0.12,W*0.8,0.45,0.85);ctx.stroke();ctx.restore()}
+  ctx.save();var tcx=WX+WW/2,tcy=WY+WH/2;ctx.translate(tcx,tcy);ctx.transform(1,0.012,-0.015,1,0,0);ctx.translate(-tcx,-tcy);
+  ctx.save();ctx.globalAlpha=Math.min(1,open*1.2);ctx.imageSmoothingEnabled=true;
+  ctx.drawImage(out,0,0,PW,PH,WX,y0,WW,h);
+  if(hasFilter&&S.glow>0){ctx.globalCompositeOperation='lighter';ctx.globalAlpha=S.glow/100*0.8*open;ctx.filter='blur(12px)';ctx.drawImage(out,0,0,PW,PH,WX,y0,WW,h);ctx.filter='none'}
+  ctx.restore();
+  ctx.save();ctx.strokeStyle=rgba(0.5+0.5*open);ctx.lineWidth=3;ctx.shadowColor='rgb('+ACC+')';ctx.shadowBlur=14;ctx.strokeRect(WX,y0,WW,h);ctx.restore();
+  if(open<0.95){ctx.restore();return}
+  /* HUD: zoom label, brightness icon, battery (top-right of the box) */
+  ctx.save();ctx.translate(WX+WW-14,WY+26);ctx.scale(1.3,1.3);
+  ctx.fillStyle='rgba(255,255,255,.95)';ctx.strokeStyle='rgba(255,255,255,.95)';ctx.lineWidth=1.4;
+  ctx.strokeRect(-24,-6,20,11);ctx.fillRect(-3,-3,2,5);ctx.fillRect(-22,-4,10,7);
+  var sxp=-46;ctx.beginPath();ctx.arc(sxp,0,3.5,0,6.283);ctx.fill();
+  for(var q=0;q<8;q++){var an=q*Math.PI/4;ctx.beginPath();ctx.moveTo(sxp+Math.cos(an)*6,Math.sin(an)*6);ctx.lineTo(sxp+Math.cos(an)*9,Math.sin(an)*9);ctx.stroke()}
+  ctx.font='600 11px system-ui,sans-serif';ctx.textAlign='right';ctx.fillText(zLabel(zoom),sxp-14,4);
+  ctx.restore();
+  ctx.save();ctx.strokeStyle='rgba(255,255,255,.95)';ctx.lineWidth=1.5;var rr=10-flood*2;ctx.beginPath();ctx.arc(RX,RY,rr,0,6.283);ctx.stroke();
+  if(flood>0.5){ctx.beginPath();ctx.moveTo(RX-6,RY);ctx.lineTo(RX+6,RY);ctx.moveTo(RX,RY-6);ctx.lineTo(RX,RY+6);ctx.stroke()}
+  ctx.restore();
+  ctx.restore();
+}
+
+/* ---------- camera ---------- */
+var facing='environment',stream=null,live=false;
+function setBtns(on){['scan','reset','flip','set','rec','zm','zp','zs'].forEach(function(id){$(id).disabled=!on})}
+async function openCam(){
+  $('err').textContent='';
+  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia){$('err').textContent='Is browser me camera support nahi hai (https chahiye).';return}
+  if(stream){stream.getTracks().forEach(function(t){t.stop()})}
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:facing},width:{ideal:1280},height:{ideal:720}},audio:false});
+  }catch(e){
+    $('err').textContent='Camera permission nahi mili. Browser settings me allow kar.';return}
+  video.srcObject=stream;await video.play().catch(function(){});
+  track=stream.getVideoTracks()[0];hwZ=1;hwMin=1;hwMax=1;zBusy=false;
+  try{var caps=track.getCapabilities?track.getCapabilities():{};if(caps.zoom){hwMin=caps.zoom.min||1;hwMax=caps.zoom.max||1}}catch(e){}
+  live=true;$('intro').style.display='none';setBtns(true);
+  setZoom(zoom);
+  $('hint').textContent='Scan daba — effect shuru hoga. Pinch ya slider se zoom.';
+}
+$('start').onclick=openCam;
+$('flip').onclick=function(){facing=facing==='user'?'environment':'user';openCam()};
+function startScan(){scanT0=S.intro?performance.now():performance.now()-9000;$('hint').textContent=''}
+$('scan').onclick=startScan;
+$('reset').onclick=function(){scanT0=null;$('hint').textContent='Scan daba — effect shuru hoga'};
+cv.addEventListener('click',function(){if(live&&scanT0===null&&!pinched)startScan()});
+
+/* ---------- settings UI ---------- */
+var CTRL=[
+ {k:'box',l:'Box size',min:50,max:120,u:'%'},
+ {k:'boxY',l:'Box position (upar ↔ neeche)',min:12,max:70,u:'%'},
+ {k:'contrast',l:'Contrast',min:50,max:220,u:'%'},
+ {k:'bright',l:'Brightness (kitna garam dikhe)',min:0,max:100,u:''},
+ {k:'lines',l:'Line detail (neon lines)',min:20,max:200,u:'%'},
+ {k:'glow',l:'Glow',min:0,max:100,u:''}
+];
+var palBox=$('pals'),slBox=$('sliders');
+PALS.forEach(function(p,i){var b=document.createElement('button');b.textContent=p.n;b.onclick=function(){S.pal=i;buildLut();save();syncUI()};palBox.appendChild(b)});
+CTRL.forEach(function(c){
+  var r=document.createElement('div');r.className='row';
+  var s=document.createElement('span');s.textContent=c.l;
+  var b=document.createElement('b');b.id='v_'+c.k;
+  var inp=document.createElement('input');inp.type='range';inp.id='i_'+c.k;inp.min=c.min;inp.max=c.max;inp.setAttribute('aria-label',c.l);
+  inp.oninput=function(){S[c.k]=+inp.value;b.textContent=inp.value+c.u;if(c.k==='box'||c.k==='boxY')layout();save()};
+  r.appendChild(s);r.appendChild(b);r.appendChild(inp);slBox.appendChild(r);
+});
+function syncUI(){
+  var bs=palBox.children;for(var i=0;i<bs.length;i++)bs[i].className=i===S.pal?'sel':'';
+  CTRL.forEach(function(c){$('i_'+c.k).value=S[c.k];$('v_'+c.k).textContent=S[c.k]+c.u});
+  $('intro_t').checked=!!S.intro;
+}
+$('intro_t').onchange=function(){S.intro=this.checked?1:0;save()};
+$('sdef').onclick=function(){for(var k in DEF)S[k]=DEF[k];buildLut();layout();syncUI();save()};
+$('set').onclick=function(){$('sheet').classList.add('open')};
+$('sdone').onclick=function(){$('sheet').classList.remove('open')};
+
+/* ---------- record ---------- */
+var mr=null,chunks=[];
+$('rec').onclick=function(){
+  var b=$('rec');
+  if(mr&&mr.state==='recording'){mr.stop();return}
+  if(!window.MediaRecorder||!cv.captureStream){$('hint').textContent='Is browser me recording support nahi hai';return}
+  var types=['video/mp4;codecs=avc1','video/webm;codecs=vp9','video/webm'],mt='';
+  for(var i=0;i<types.length;i++){if(MediaRecorder.isTypeSupported(types[i])){mt=types[i];break}}
+  var ext=mt.indexOf('mp4')>=0?'mp4':'webm';chunks=[];
+  mr=new MediaRecorder(cv.captureStream(30),mt?{mimeType:mt,videoBitsPerSecond:5000000}:{});
+  mr.ondataavailable=function(e){if(e.data&&e.data.size)chunks.push(e.data)};
+  mr.onstop=function(){
+    b.classList.remove('on');b.textContent='● Rec';
+    var url=URL.createObjectURL(new Blob(chunks,{type:mt||'video/webm'}));
+    var a=document.createElement('a');a.href=url;a.download='thermal-cam-'+Date.now()+'.'+ext;document.body.appendChild(a);a.click();a.remove();
+    setTimeout(function(){URL.revokeObjectURL(url)},10000);
+    $('hint').textContent='Video save ho gaya ('+ext+')';
+  };
+  mr.start();b.classList.add('on');b.textContent='■ Stop';
+};
+
+/* ---------- loop ---------- */
+buildLut();layout();syncUI();
+function tick(){
+  if(live)render(scanTime());
+  requestAnimationFrame(tick);
+}
+window.__render=render;window.__S=S;window.__layout=layout;window.__setZoom=setZoom;
+requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
